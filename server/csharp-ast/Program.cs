@@ -454,17 +454,18 @@ internal static class Program
         };
         var parameterDetails = Parameters(symbol, parameterSyntax);
         var callItems = new List<Dictionary<string, object?>>();
-        if (syntax is ConstructorDeclarationSyntax constructorWithInitializer && constructorWithInitializer.Initializer is not null)
-            callItems.AddRange(Calls(constructorWithInitializer.Initializer, model));
+        var constructorInitializer = (syntax as ConstructorDeclarationSyntax)?.Initializer;
+        if (constructorInitializer is not null)
+            callItems.AddRange(Calls(constructorInitializer, model));
         callItems.AddRange(Calls(body ?? (SyntaxNode?)expressionBody, model));
         var bodyStatements = body is null
             ? expressionBody is null ? new List<Dictionary<string, object?>>() : new() { NormalizeExpressionBody(expressionBody, model, syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1) }
             : NormalizeStatements(body.Statements, model);
-        if (syntax is ConstructorDeclarationSyntax constructorWithInitializer && constructorWithInitializer.Initializer is not null)
+        if (constructorInitializer is not null)
         {
-            bodyStatements.Insert(0, Obj("kind", "statement", "expression", Compact(constructorWithInitializer.Initializer.ToString()),
-                "line", constructorWithInitializer.Initializer.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                "calls", Calls(constructorWithInitializer.Initializer, model), "callOnly", true));
+            bodyStatements.Insert(0, Obj("kind", "statement", "expression", Compact(constructorInitializer.ToString()),
+                "line", constructorInitializer.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
+                "calls", Calls(constructorInitializer, model), "callOnly", true));
         }
         var attributes = syntax.DescendantNodes(descendIntoChildren: node => node is AttributeListSyntax || node.Parent == syntax).OfType<AttributeSyntax>().Select(attribute => Compact(attribute.ToString())).ToList();
         var modifiers = syntax switch
