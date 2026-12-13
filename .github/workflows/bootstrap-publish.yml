@@ -37,11 +37,10 @@ jobs:
           test "$(find "$source_dir" -type f | wc -l)" -eq 37
           cp -a "$source_dir/." .
           rm -rf bootstrap
-          rm -f .github/workflows/bootstrap-publish.yml
-          test "$(find . -type f ! -path './.git/*' | wc -l)" -eq 37
+          test "$(find . -type f ! -path './.git/*' ! -path './.github/workflows/bootstrap-publish.yml' | wc -l)" -eq 37
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
+          git add -A -- . ':!.github/workflows/ci.yml' ':!.github/workflows/bootstrap-publish.yml'
           git commit -m "Publish BPMN Navigator 0.5.2 — 37 source files"
           git push origin HEAD:main
 
