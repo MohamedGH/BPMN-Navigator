@@ -25,13 +25,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/BPMN-Navigator-0.5.2.zip"
+          archive="$RUNNER_TEMP/BPMN-Navigator-0.5.2.tar.xz"
           unpack="$RUNNER_TEMP/bpmn-source"
           cat bootstrap/BPMN-Navigator-0.5.2.part* > "$RUNNER_TEMP/archive.b64"
           base64 --decode "$RUNNER_TEMP/archive.b64" > "$archive"
-          unzip -tq "$archive"
+          xz --test "$archive"
           mkdir -p "$unpack"
-          unzip -q "$archive" -d "$unpack"
+          tar -xJf "$archive" -C "$unpack"
           source_dir="$unpack/bpmn-navigator"
           test -d "$source_dir"
           test "$(find "$source_dir" -type f | wc -l)" -eq 37
