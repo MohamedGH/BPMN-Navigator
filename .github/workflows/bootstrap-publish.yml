@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - bootstrap/BPMN-Navigator-0.5.2.part04
+      - bootstrap/BPMN-Navigator-0.5.2.part07
 
 permissions:
   contents: write
