@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+server/java-ast/*.class
+server/csharp-ast/bin/
+server/csharp-ast/obj/
+server/__pycache__/
+*.py[cod]
+coverage/
+.coverage
+*.tmp

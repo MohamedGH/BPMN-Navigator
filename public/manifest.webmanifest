@@ -1,0 +1,14 @@
+{
+  "name": "BPMN Navigator",
+  "short_name": "BPMN Nav",
+  "description": "Explorez, construisez et reliez les processus BPMN 2.0 de vos dépôts GitHub.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f6fa",
+  "theme_color": "#101827",
+  "icons": [
+    { "src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

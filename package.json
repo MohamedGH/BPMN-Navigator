@@ -1,0 +1,32 @@
+{
+  "name": "bpmn-navigator",
+  "version": "0.5.2",
+  "private": true,
+  "type": "module",
+  "description": "Editeur BPMN 2.0 responsive avec import GitHub et navigation inter-processus",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"npm:server:dev\" \"npm:vite\"",
+    "vite": "vite --host 0.0.0.0",
+    "server:dev": "node --watch server/index.js",
+    "start": "node server/index.js",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "node --test server/*.test.js"
+  },
+  "dependencies": {
+    "bpmn-js": "^18.31.0",
+    "express": "^5.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "yaml": "^2.8.1",
+    "typescript": "^5.8.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.1.1",
+    "concurrently": "^9.2.1",
+    "vite": "^7.2.2"
+  }
+}
