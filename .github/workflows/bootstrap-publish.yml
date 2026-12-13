@@ -1,0 +1,52 @@
+name: Publish BPMN Navigator source archive
+on:
+  push:
+    branches: [main]
+    paths:
+      - bootstrap/BPMN-Navigator-0.5.2.zip.b64
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Extract and publish the 37 source files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/BPMN-Navigator-0.5.2.zip"
+          unpack="$RUNNER_TEMP/bpmn-source"
+          base64 --decode bootstrap/BPMN-Navigator-0.5.2.zip.b64 > "$archive"
+          unzip -tq "$archive"
+          mkdir -p "$unpack"
+          unzip -q "$archive" -d "$unpack"
+          source_dir="$unpack/bpmn-navigator"
+          test -d "$source_dir"
+          test "$(find "$source_dir" -type f | wc -l)" -eq 37
+          cp -a "$source_dir/." .
+          rm -rf bootstrap
+          rm -f .github/workflows/bootstrap-publish.yml
+          test "$(find . -type f ! -path './.git/*' | wc -l)" -eq 37
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Publish BPMN Navigator 0.5.2 — 37 source files"
+          git push origin HEAD:main
+
+          curl --fail --silent --show-error --request POST \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" \
+            --data '{"ref":"main"}'
