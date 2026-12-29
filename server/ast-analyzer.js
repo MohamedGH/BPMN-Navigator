@@ -750,7 +750,7 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
         } else if (!semantic && !call.targetSourcePath && !call.receiver && importMap.has(call.calleeName)) {
           const binding = importMap.get(call.calleeName);
           const importedName = binding.imported === '*' ? call.calleeName : binding.imported;
-          if (structure.language === 'python' && call.kind === 'constructor'
+          if (structure.language === 'python'
               && classesByPathAndName.has(`${binding.targetPath}::${importedName}`)) {
             candidates = pythonConstructorsByPathAndClass.get(`${binding.targetPath}::${importedName}`) || [];
             resolution = candidates.length === 1 ? 'python-imported-constructor' : candidates.length > 1 ? 'ambiguous-constructor' : 'unresolved';
@@ -758,7 +758,7 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
             candidates = exportedByPathAndName.get(`${binding.targetPath}::${importedName}`) || [];
             resolution = candidates.length === 1 ? 'named-import' : candidates.length > 1 ? 'ambiguous-export' : 'unresolved';
           }
-        } else if (!semantic && !call.targetSourcePath && structure.language === 'python' && call.kind === 'constructor'
+        } else if (!semantic && !call.targetSourcePath && structure.language === 'python'
             && classesByPathAndName.has(`${structure.sourcePath}::${call.calleeName}`)) {
           candidates = pythonConstructorsByPathAndClass.get(`${structure.sourcePath}::${call.calleeName}`) || [];
           resolution = candidates.length === 1 ? 'python-local-constructor' : candidates.length > 1 ? 'ambiguous-constructor' : 'unresolved';
