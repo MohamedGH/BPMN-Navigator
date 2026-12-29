@@ -41,7 +41,7 @@ function nodeXml(node, incoming, outgoing) {
   return `<task id="${node.id}"${name}>${node.documentation ? `<documentation>${xmlEscape(node.documentation)}</documentation>` : ''}${inXml}${outXml}</task>`;
 }
 
-function makeProcess({ id, name, nodes, flows, executable = false }) {
+function makeProcess({ id, name, nodes, flows, associations = [], executable = false }) {
   const incoming = new Map(nodes.map((node) => [node.id, []]));
   const outgoing = new Map(nodes.map((node) => [node.id, []]));
   for (const flow of flows) {
@@ -50,14 +50,22 @@ function makeProcess({ id, name, nodes, flows, executable = false }) {
     incoming.get(flow.target).push(flow.id);
     outgoing.get(flow.source).push(flow.id);
   }
+  for (const association of associations) {
+    if (!incoming.has(association.target) || !outgoing.has(association.source)) {
+      throw new Error(`Association BPMN invalide : ${association.source} -> ${association.target}`);
+    }
+  }
   const flowXml = flows.map((flow) => `<sequenceFlow id="${flow.id}" sourceRef="${flow.source}" targetRef="${flow.target}"${flow.name ? ` name="${xmlEscape(flow.name)}"` : ''}/>`).join('');
+  const associationXml = associations.map((association) =>
+    `<association id="${association.id}" sourceRef="${association.source}" targetRef="${association.target}" associationDirection="None"/>`).join('');
   const body = nodes.map((node) => nodeXml(node, incoming.get(node.id), outgoing.get(node.id))).join('');
   return {
     id,
     name,
     nodes,
     flows,
-    xml: `<process id="${id}" name="${xmlEscape(name)}" isExecutable="${executable ? 'true' : 'false'}">${body}${flowXml}</process>`
+    associations,
+    xml: `<process id="${id}" name="${xmlEscape(name)}" isExecutable="${executable ? 'true' : 'false'}">${body}${flowXml}${associationXml}</process>`
   };
 }
 
@@ -67,9 +75,9 @@ function diagramXml(process) {
     const height = node.height || (node.type === 'startEvent' || node.type === 'endEvent' ? 36 : node.type.endsWith('Gateway') ? 50 : 76);
     return `<bpmndi:BPMNShape id="Shape_${node.id}" bpmnElement="${node.id}"><dc:Bounds x="${node.x}" y="${node.y}" width="${width}" height="${height}"/></bpmndi:BPMNShape>`;
   }).join('');
-  const edges = process.flows.map((flow) => {
-    const source = process.nodes.find((node) => node.id === flow.source);
-    const target = process.nodes.find((node) => node.id === flow.target);
+  const edgeXml = (edge) => {
+    const source = process.nodes.find((node) => node.id === edge.source);
+    const target = process.nodes.find((node) => node.id === edge.target);
     const sw = source.width || (source.type === 'startEvent' || source.type === 'endEvent' ? 36 : source.type.endsWith('Gateway') ? 50 : 128);
     const sh = source.height || (source.type === 'startEvent' || source.type === 'endEvent' ? 36 : source.type.endsWith('Gateway') ? 50 : 76);
     const tw = target.width || (target.type === 'startEvent' || target.type === 'endEvent' ? 36 : target.type.endsWith('Gateway') ? 50 : 128);
@@ -82,8 +90,9 @@ function diagramXml(process) {
     const waypoints = Math.abs(y1 - y2) < 1
       ? `<di:waypoint x="${x1}" y="${y1}"/><di:waypoint x="${x2}" y="${y2}"/>`
       : `<di:waypoint x="${x1}" y="${y1}"/><di:waypoint x="${midX}" y="${y1}"/><di:waypoint x="${midX}" y="${y2}"/><di:waypoint x="${x2}" y="${y2}"/>`;
-    return `<bpmndi:BPMNEdge id="Edge_${flow.id}" bpmnElement="${flow.id}">${waypoints}</bpmndi:BPMNEdge>`;
-  }).join('');
+    return `<bpmndi:BPMNEdge id="Edge_${edge.id}" bpmnElement="${edge.id}">${waypoints}</bpmndi:BPMNEdge>`;
+  };
+  const edges = [...process.flows, ...(process.associations || [])].map(edgeXml).join('');
   return `<bpmndi:BPMNDiagram id="Diagram_${process.id}" name="${xmlEscape(process.name)}"><bpmndi:BPMNPlane id="Plane_${process.id}" bpmnElement="${process.id}">${shapes}${edges}</bpmndi:BPMNPlane></bpmndi:BPMNDiagram>`;
 }
 
