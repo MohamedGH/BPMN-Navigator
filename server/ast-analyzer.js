@@ -530,13 +530,17 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
   const functionsByPathAndName = new Map();
   const exportedByPathAndName = new Map();
   const pythonConstructorsByPathAndClass = new Map();
+  const constructorsByPathAndClass = new Map();
   const classesByPathAndName = new Map();
+  const allClasses = [];
   const functionsByPathQualifiedAndLine = new Map();
   const allFunctions = (structures || []).flatMap((item) => item.functions || []);
   const pathKeys = new Set(byPath.keys());
   for (const structure of structures || []) {
     for (const classInfo of structure.classNames || []) {
-      classesByPathAndName.set(`${structure.sourcePath}::${classInfo.name}`, classInfo);
+      allClasses.push({ ...classInfo, sourcePath: structure.sourcePath });
+      classesByPathAndName.set(structure.sourcePath + '::' + classInfo.name, classInfo);
+      if (classInfo.qualifiedName) classesByPathAndName.set(structure.sourcePath + '::' + classInfo.qualifiedName, classInfo);
     }
     for (const fn of structure.functions || []) {
       fn.symbolId = `${fn.sourcePath}::${fn.qualifiedName}::${fn.line}::${fn.signature || ''}`;
@@ -544,9 +548,14 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
       if (!functionsByPathQualifiedAndLine.has(functionKey)) functionsByPathQualifiedAndLine.set(functionKey, []);
       functionsByPathQualifiedAndLine.get(functionKey).push(fn);
       if (structure.language === 'python' && fn.className && fn.name === '__init__') {
-        const constructorKey = `${fn.sourcePath}::${fn.className}`;
+        const constructorKey = fn.sourcePath + '::' + fn.className;
         if (!pythonConstructorsByPathAndClass.has(constructorKey)) pythonConstructorsByPathAndClass.set(constructorKey, []);
         pythonConstructorsByPathAndClass.get(constructorKey).push(fn);
+      }
+      if (fn.className && (fn.kind === 'constructor' || fn.name === 'constructor' || fn.name === '__init__')) {
+        const constructorKey = fn.sourcePath + '::' + fn.className;
+        if (!constructorsByPathAndClass.has(constructorKey)) constructorsByPathAndClass.set(constructorKey, []);
+        constructorsByPathAndClass.get(constructorKey).push(fn);
       }
       const localKey = `${fn.sourcePath}::${fn.name}`;
       if (!functionsByPathAndName.has(localKey)) functionsByPathAndName.set(localKey, []);
@@ -558,27 +567,78 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
       }
     }
   }
-  function resolveModule(importerPath, specifier) {
+  function resolveModule(importerPath, specifier, language = '') {
     if (!specifier) return null;
-    const isPythonImporter = importerPath.toLowerCase().endsWith('.py');
-    let pythonRelative = null;
+    const importer = String(importerPath).replaceAll('\\', '/');
+    const isPythonImporter = language === 'python' || importer.toLowerCase().endsWith('.py');
+    const isCppImporter = language === 'cpp' || /\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$/i.test(importer);
+    let bases = [];
     if (isPythonImporter && specifier.startsWith('.')) {
       const level = specifier.match(/^\.+/)[0].length;
       const modulePart = specifier.slice(level).replaceAll('.', '/');
-      let directory = path.posix.dirname(importerPath);
+      let directory = path.posix.dirname(importer);
       for (let index = 1; index < level; index += 1) directory = path.posix.dirname(directory);
-      pythonRelative = path.posix.normalize(path.posix.join(directory, modulePart));
+      bases.push(path.posix.join(directory, modulePart));
+    } else if (isPythonImporter) {
+      const modulePath = specifier.replaceAll('.', '/');
+      bases.push(modulePath, path.posix.join('src', modulePath));
+    } else if (specifier.startsWith('.')) {
+      bases.push(path.posix.join(path.posix.dirname(importer), specifier));
+    } else if (isCppImporter) {
+      bases.push(path.posix.join(path.posix.dirname(importer), specifier), specifier);
+    } else {
+      return null;
     }
-    const pythonAbsolute = isPythonImporter && !specifier.startsWith('.')
-      ? path.posix.normalize(specifier.replaceAll('.', '/')) : null;
-    if (!specifier.startsWith('.') && !pythonAbsolute) return null;
-    const base = pythonRelative || pythonAbsolute || path.posix.normalize(path.posix.join(path.posix.dirname(importerPath), specifier));
-    const replacementCandidates = base.endsWith('.js') ? [base.slice(0, -3) + '.ts', base.slice(0, -3) + '.tsx'] : base.endsWith('.jsx') ? [base.slice(0, -4) + '.tsx', base.slice(0, -4) + '.ts'] : base.endsWith('.mjs') ? [base.slice(0, -4) + '.mts'] : base.endsWith('.cjs') ? [base.slice(0, -4) + '.cts'] : [];
-    const candidates = [base, ...replacementCandidates, ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp'].map((ext) => `${base}${ext}`),
-      ...['index.ts', 'index.tsx', 'index.js', 'index.jsx', 'index.py', 'index.cpp', 'index.hpp'].map((file) => path.posix.join(base, file))];
-    return candidates.find((candidate) => pathKeys.has(candidate)) || null;
+    for (const base of bases) {
+      const normalized = path.posix.normalize(base);
+      const replacements = normalized.endsWith('.js') ? [normalized.slice(0, -3) + '.ts', normalized.slice(0, -3) + '.tsx']
+        : normalized.endsWith('.jsx') ? [normalized.slice(0, -4) + '.tsx', normalized.slice(0, -4) + '.ts']
+        : normalized.endsWith('.mjs') ? [normalized.slice(0, -4) + '.mts']
+        : normalized.endsWith('.cjs') ? [normalized.slice(0, -4) + '.cts'] : [];
+      const candidates = [normalized, ...replacements,
+        ...['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.pyw', '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx'].map((ext) => normalized + ext),
+        ...['index.ts', 'index.tsx', 'index.js', 'index.jsx', 'index.py', '__init__.py', 'index.cpp', 'index.hpp'].map((file) => path.posix.join(normalized, file))];
+      const target = candidates.find((candidate) => pathKeys.has(candidate));
+      if (target) return target;
+    }
+    return null;
   }
 
+  function importClassTargets(structure, specifier) {
+    let name = String(specifier || '').trim().replace(/^static\s+/, '');
+    if (!name) return [];
+    const wildcard = name.endsWith('.*');
+    if (wildcard) name = name.slice(0, -2);
+    const matches = allClasses.filter((item) => {
+      const qualified = item.qualifiedName || item.name;
+      if (structure.language === 'java') return wildcard ? qualified.startsWith(name + '.') : qualified === name;
+      if (structure.language === 'csharp') return wildcard ? qualified.startsWith(name + '.') : qualified === name || qualified.startsWith(name + '.');
+      return false;
+    });
+    return [...new Set(matches.map((item) => item.sourcePath))];
+  }
+
+  function moduleTargetsFor(structure, imp) {
+    const direct = resolveModule(structure.sourcePath, imp.specifier, structure.language);
+    if (direct) return [direct];
+    if (structure.language === 'java' || structure.language === 'csharp') return importClassTargets(structure, imp.specifier);
+    return [];
+  }
+
+  function simpleTypeNames(typeName) {
+    const normalized = String(typeName || '').replace(/\b(const|volatile|class|struct|typename)\b/g, ' ')
+      .replace(/[&*]+/g, ' ').replace(/<.*$/, '').trim();
+    if (!normalized) return [];
+    const pieces = normalized.split(/[.:/\\\s]+/).filter(Boolean);
+    return [...new Set([normalized, pieces.at(-1)].filter(Boolean))];
+  }
+
+  function inferredReceiverType(call, fn) {
+    if (call.receiverType) return call.receiverType;
+    if (call.receiver && fn.receiverTypes && fn.receiverTypes[call.receiver]) return fn.receiverTypes[call.receiver];
+    if (['this', 'self', 'cls'].includes(call.receiver) && fn.className) return fn.className;
+    return null;
+  }
   // Use the TypeScript compiler's checker for symbol-aware call resolution across the in-memory repository.
   const tsStructures = (structures || []).filter((item) => item._sourceFile && item.language === 'typescript');
   const semanticCallTargets = new Map();
@@ -646,12 +706,30 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
     }
   }
 
+  // Import dependencies are separate from control-flow: an import is not a runtime sequence.
+  for (const structure of structures || []) {
+    const dependencies = [];
+    for (const imp of structure.imports || []) {
+      for (const targetPath of moduleTargetsFor(structure, imp)) {
+        if (targetPath !== structure.sourcePath) dependencies.push({
+          sourcePath: structure.sourcePath, targetPath, specifier: imp.specifier,
+          line: imp.line || null,
+          kind: (imp.bindings || []).some((binding) => binding.kind === 'include') ? 'include' : 'import'
+        });
+      }
+    }
+    const uniqueDependencies = new Map(dependencies.map((item) => [item.targetPath + '::' + item.specifier, item]));
+    structure.moduleDependencies = [...uniqueDependencies.values()];
+  }
+
   for (const structure of structures || []) {
     const importMap = new Map();
+    const importedPaths = new Set((structure.moduleDependencies || []).map((item) => item.targetPath));
     for (const imp of structure.imports || []) {
-      const targetPath = resolveModule(structure.sourcePath, imp.specifier);
-      if (!targetPath) continue;
-      for (const binding of imp.bindings || []) importMap.set(binding.local, { ...binding, targetPath });
+      const targetPaths = moduleTargetsFor(structure, imp);
+      for (const binding of imp.bindings || []) {
+        for (const targetPath of targetPaths) importMap.set(binding.local, { ...binding, targetPath });
+      }
     }
     for (const fn of structure.functions || []) {
       fn.callGraph = (fn.calls || []).map((call) => {
@@ -690,9 +768,47 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
           if (fn.className && ['this', 'self', 'cls'].includes(call.receiver)) candidates = candidates.filter((candidate) => candidate.className === fn.className);
           resolution = candidates.length === 1 ? 'same-file' : candidates.length > 1 ? 'ambiguous-local' : 'unresolved';
         }
+        if (!semantic && candidates.length === 0 && call.kind === 'constructor') {
+          const binding = importMap.get(call.calleeName);
+          const targetPaths = binding ? [binding.targetPath] : [structure.sourcePath, ...importedPaths];
+          candidates = targetPaths.flatMap((targetPath) => constructorsByPathAndClass.get(targetPath + '::' + call.calleeName) || []);
+          if (!candidates.length && classesByPathAndName.has(structure.sourcePath + '::' + call.calleeName)) {
+            candidates = constructorsByPathAndClass.get(structure.sourcePath + '::' + call.calleeName) || [];
+          }
+          if (candidates.length === 1) resolution = 'constructor-symbol-name';
+          else if (candidates.length > 1) resolution = 'ambiguous-constructor';
+        }
+
+        if (!semantic && candidates.length === 0) {
+          const receiverType = inferredReceiverType(call, fn);
+          const typeNames = simpleTypeNames(receiverType);
+          if (typeNames.length) {
+            const receiverCandidates = allFunctions.filter((candidate) => {
+              if (candidate.name !== call.calleeName || !candidate.className) return false;
+              const qualified = String(candidate.className);
+              const shortName = qualified.split(/[.:/\\]+/).filter(Boolean).at(-1);
+              return typeNames.includes(qualified) || typeNames.includes(shortName);
+            });
+            const restricted = receiverCandidates.filter((candidate) => candidate.sourcePath === structure.sourcePath || importedPaths.has(candidate.sourcePath));
+            candidates = restricted.length ? restricted : receiverCandidates.length === 1 ? receiverCandidates : [];
+            if (candidates.length > 1 && Array.isArray(call.arguments)) {
+              const arityMatches = candidates.filter((candidate) => !candidate.parameters || candidate.parameters.length === call.arguments.length);
+              if (arityMatches.length) candidates = arityMatches;
+            }
+            if (candidates.length === 1) resolution = structure.language === 'cpp' ? 'clang-receiver-type' : 'typed-receiver';
+            else if (candidates.length > 1) resolution = 'ambiguous-receiver-type';
+          }
+        }
+
         const target = candidates.length === 1 ? candidates[0] : null;
+        const targetClass = target?.className
+          ? (classesByPathAndName.get(target.sourcePath + '::' + target.className)
+            || allClasses.find((item) => item.sourcePath === target.sourcePath && item.qualifiedName === target.className))
+          : null;
         return { ...call, resolution, targetSymbolId: target?.symbolId || null,
           targetPath: target?.sourcePath || null, targetFunction: target?.qualifiedName || null,
+          targetClass: targetClass?.qualifiedName || targetClass?.name || target?.className || null,
+          targetRoleHint: targetClass?.roleHint || null,
           ambiguousCandidates: candidates.length > 1 ? candidates.map((candidate) => candidate.symbolId) : [] };
       });
     }
