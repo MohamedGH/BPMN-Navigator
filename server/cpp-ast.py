@@ -122,6 +122,16 @@ def receiver_for(node, original_source, transformed, prefix_lines, prefix_length
     return None
 
 
+def receiver_type_for(node):
+    for item in walk(node):
+        if item.get("kind") == "MemberExpr":
+            children = child_nodes(item)
+            if children:
+                type_name = (children[0].get("type") or {}).get("desugaredQualType") or (children[0].get("type") or {}).get("qualType")
+                return compact(type_name or "")
+    return None
+
+
 def collect_calls(root, original_source, transformed, prefix_lines, prefix_length, insertions):
     calls = []
     call_kinds = {"CallExpr", "CXXMemberCallExpr", "CXXOperatorCallExpr", "CXXConstructExpr", "CXXTemporaryObjectExpr", "CXXNewExpr"}
@@ -148,6 +158,7 @@ def collect_calls(root, original_source, transformed, prefix_lines, prefix_lengt
             "callee": callee,
             "calleeName": callee.split("::")[-1],
             "receiver": receiver_for(children[0], original_source, transformed, prefix_lines, prefix_length, insertions) if children else None,
+            "receiverType": receiver_type_for(children[0]) if children else None,
             "line": line,
             "offset": location,
             "kind": kind_value,
