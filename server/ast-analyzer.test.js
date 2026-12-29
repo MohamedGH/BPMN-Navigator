@@ -75,7 +75,15 @@ class OrdersController:
   assert.equal(save.resolution, 'typed-receiver');
   assert.deepEqual(controller.moduleDependencies.map((item) => item.targetPath), ['app/services.py']);
   const constructor = controller.functions.find((fn) => fn.name === '__init__').callGraph.find((call) => call.kind === 'constructor');
-  assert.equal(constructor.targetFunction, 'OrderService.__init__');
+  assert.equal(constructor.targetFunction, 'OrderService.__init__', JSON.stringify({
+    constructor,
+    imports: controller.imports,
+    dependencies: controller.moduleDependencies,
+    classes: structures.find((item) => item.sourcePath === 'app/services.py').classNames,
+    serviceFunctions: structures.find((item) => item.sourcePath === 'app/services.py').functions.map((fn) => ({
+      name: fn.name, qualifiedName: fn.qualifiedName, className: fn.className, calls: fn.calls
+    }))
+  }));
 });
 
 test('C++ resolves instance method calls using local included header declarations', async (t) => {
