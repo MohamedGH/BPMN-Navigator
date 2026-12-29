@@ -53,6 +53,9 @@ test('Python resolves imported classes and typed instance calls across modules',
   const structures = await analyzeSourceStructures([
     { sourcePath: 'app/services.py', source: `
 class OrderService:
+    def __init__(self):
+        self.ready = True
+
     def save(self, order):
         return order.persist()
 ` },
@@ -75,15 +78,7 @@ class OrdersController:
   assert.equal(save.resolution, 'typed-receiver');
   assert.deepEqual(controller.moduleDependencies.map((item) => item.targetPath), ['app/services.py']);
   const constructor = controller.functions.find((fn) => fn.name === '__init__').callGraph.find((call) => call.kind === 'constructor');
-  assert.equal(constructor.targetFunction, 'OrderService.__init__', JSON.stringify({
-    constructor,
-    imports: controller.imports,
-    dependencies: controller.moduleDependencies,
-    classes: structures.find((item) => item.sourcePath === 'app/services.py').classNames,
-    serviceFunctions: structures.find((item) => item.sourcePath === 'app/services.py').functions.map((fn) => ({
-      name: fn.name, qualifiedName: fn.qualifiedName, className: fn.className, calls: fn.calls
-    }))
-  }));
+  assert.equal(constructor.targetFunction, 'OrderService.__init__');
 });
 
 test('C++ resolves instance method calls using local included header declarations', async (t) => {
