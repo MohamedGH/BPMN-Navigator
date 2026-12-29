@@ -113,3 +113,50 @@ test('a source-only repository still receives an explicit BPMN inventory when it
   assert.match(result.xml, /Clang introuvable/);
   assert.match(result.xml, /<bpmndi:BPMNDiagram/);
 });
+
+
+test('code map separates module dependencies from runtime flows and links business route to handler', () => {
+  const structures = [
+    {
+      sourcePath: 'src/orders.controller.ts',
+      language: 'typescript',
+      parser: 'typescript-compiler-api',
+      imports: [{ specifier: './orders.service', line: 1 }],
+      moduleDependencies: [{ sourcePath: 'src/orders.controller.ts', targetPath: 'src/orders.service.ts', specifier: './orders.service', kind: 'import' }],
+      classNames: [{ name: 'OrdersController', roleHint: 'controller' }],
+      functions: [{
+        name: 'create', qualifiedName: 'OrdersController.create', sourcePath: 'src/orders.controller.ts',
+        symbolId: 'controller:create', line: 12, endLine: 18, className: 'OrdersController',
+        visibility: 'public', routeHints: [{ method: 'POST', path: '/orders' }],
+        calls: [{ callee: 'this.orders.save', calleeName: 'save', line: 14 }],
+        callGraph: [{ callee: 'this.orders.save', calleeName: 'save', line: 14,
+          resolution: 'typed-receiver', targetSymbolId: 'service:save', targetPath: 'src/orders.service.ts',
+          targetFunction: 'OrderService.save', targetClass: 'OrderService', targetRoleHint: 'service' }],
+        bodyStatements: [{ kind: 'statement', expression: 'this.orders.save(order)', line: 14,
+          calls: [{ callee: 'this.orders.save', calleeName: 'save', line: 14 }], callOnly: true }]
+      }]
+    },
+    {
+      sourcePath: 'src/orders.service.ts',
+      language: 'typescript',
+      parser: 'typescript-compiler-api',
+      imports: [],
+      moduleDependencies: [],
+      classNames: [{ name: 'OrderService', roleHint: 'service' }],
+      functions: [{
+        name: 'save', qualifiedName: 'OrderService.save', sourcePath: 'src/orders.service.ts',
+        symbolId: 'service:save', line: 8, endLine: 11, className: 'OrderService',
+        calls: [], callGraph: [], bodyStatements: [{ kind: 'return', expression: 'order.save()', line: 9, calls: [] }]
+      }]
+    }
+  ];
+  const result = buildCodeStructureDocument({ structures, repoName });
+  assert.equal(result.stats.businessProcesses, 1);
+  assert.equal(result.stats.entryPoints, 1);
+  assert.equal(result.stats.moduleDependencies, 1);
+  assert.match(result.xml, /Proposition de processus métier — POST \/orders/);
+  assert.match(result.xml, /Appeler le service métier : OrderService/);
+  assert.match(result.xml, /<association /);
+  // Import relationships are associations, never sequence-flow claims between modules.
+  assert.match(result.xml, /Cartographie des modules, dépendances et fonctions/);
+});
