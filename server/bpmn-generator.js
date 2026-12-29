@@ -452,10 +452,72 @@ export function buildComposeDocument({ composePath, compose, repoName }) {
   };
 }
 
+function inferredRouteHints(fn, classInfo) {
+  const hints = [...(fn.routeHints || [])];
+  if (hints.length) return hints;
+  const decoratorList = [...(classInfo?.decorators || []), ...(classInfo?.attributes || []), ...(classInfo?.annotations || []), ...(fn.decorators || [])];
+  const methodMap = {
+    getmapping: 'GET', httpget: 'GET', get: 'GET',
+    postmapping: 'POST', httppost: 'POST', post: 'POST',
+    putmapping: 'PUT', httpput: 'PUT', put: 'PUT',
+    patchmapping: 'PATCH', httppatch: 'PATCH', patch: 'PATCH',
+    deletemapping: 'DELETE', httpdelete: 'DELETE', delete: 'DELETE',
+    requestmapping: 'REQUEST', route: 'REQUEST'
+  };
+  const pathFrom = (args) => {
+    const quoted = String(args || '').match(/['"]([^'"]+)['"]/);
+    return quoted?.[1] || '/';
+  };
+  const classPrefixes = [];
+  const methodHints = [];
+  for (const decorator of decoratorList) {
+    const expression = typeof decorator === 'string' ? decorator : decorator?.expression || decorator?.name || '';
+    const match = String(expression).match(/(?:@|\[)\s*(GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|RequestMapping|Route|Get|Post|Put|Patch|Delete)\s*(?:\(([^)]*)\))?/i);
+    if (!match) continue;
+    const name = match[1].toLowerCase();
+    const args = match[2] || '';
+    let method = methodMap[name];
+    if (name === 'requestmapping') {
+      const explicit = args.match(/(?:RequestMethod\.|HttpMethod\.)\s*(GET|POST|PUT|PATCH|DELETE)/i);
+      method = explicit?.[1]?.toUpperCase() || 'REQUEST';
+    }
+    const route = { method: method || 'REQUEST', path: pathFrom(args), decorator: expression };
+    if (decoratorList.indexOf(decorator) < (classInfo?.decorators || []).length + (classInfo?.attributes || []).length + (classInfo?.annotations || []).length) {
+      classPrefixes.push(route.path);
+    } else {
+      methodHints.push(route);
+    }
+  }
+  const prefix = classPrefixes.find((item) => item && item !== '/') || '';
+  return methodHints.map((route) => {
+    const pathValue = route.path || '/';
+    const joined = prefix ? (prefix.replace(/\/$/, '') + '/' + pathValue.replace(/^\//, '')).replace(/\/{2,}/g, '/') : pathValue;
+    return { ...route, path: joined.startsWith('/') ? joined : '/' + joined };
+  });
+}
+
+function businessRootLabel(fn) {
+  const sourceName = fn.qualifiedName || fn.name || 'traitement';
+  return sourceName.replace(/\.(constructor|__init__)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
+}
+
 export function buildCodeStructureDocument({ structures, repoName }) {
   const allFunctions = (structures || []).flatMap((item) => item.functions || []);
   const usableStructures = (structures || []).filter((item) => item?.sourcePath);
   if (!usableStructures.length) return null;
+
+  const classInfoByPathAndName = new Map();
+  for (const structure of usableStructures) {
+    for (const item of structure.classNames || []) {
+      classInfoByPathAndName.set(structure.sourcePath + '::' + item.name, item);
+      if (item.qualifiedName) classInfoByPathAndName.set(structure.sourcePath + '::' + item.qualifiedName, item);
+    }
+  }
+  const classInfoFor = (fn) => fn.className
+    ? classInfoByPathAndName.get(fn.sourcePath + '::' + fn.className)
+      || (structureForPath.get(fn.sourcePath)?.classNames || []).find((item) => item.qualifiedName === fn.className)
+    : null;
+  const structureForPath = new Map(usableStructures.map((item) => [item.sourcePath, item]));
 
   const functionProcess = new Map();
   allFunctions.forEach((fn) => {
@@ -465,7 +527,13 @@ export function buildCodeStructureDocument({ structures, repoName }) {
   });
 
   const processes = [];
+  const businessProcesses = [];
   const aggregate = { conditions: 0, loops: 0, switches: 0, tryCatch: 0, returns: 0, throws: 0, calls: 0, resolvedCalls: 0, ambiguousCalls: 0 };
+  const functionBySymbol = new Map(allFunctions.map((fn) => [fn.symbolId, fn]));
+
+  for (const fn of allFunctions) {
+    fn.classRole = classInfoFor(fn)?.roleHint || fn.classRole || 'module';
+  }
 
   for (const fn of allFunctions) {
     const id = fn.processId;
@@ -490,12 +558,21 @@ export function buildCodeStructureDocument({ structures, repoName }) {
       x: 220, y: 160 });
     connect([startId], entryId);
 
+    const usedCallIndexes = new Set();
     const callNodesFor = (statement) => {
       const sourceCalls = statement.calls || statement.conditionCalls || statement.testCalls || [];
       const allCalls = fn.callGraph || [];
-      return sourceCalls.map((call) => allCalls.find((item) => item.line === call.line && item.callee === call.callee)
-        || allCalls.find((item) => item.line === call.line && item.calleeName === call.calleeName)
-        || call);
+      return sourceCalls.map((call) => {
+        let index = allCalls.findIndex((item, candidateIndex) => !usedCallIndexes.has(candidateIndex)
+          && item.line === call.line && item.callee === call.callee);
+        if (index < 0) index = allCalls.findIndex((item, candidateIndex) => !usedCallIndexes.has(candidateIndex)
+          && item.line === call.line && item.calleeName === call.calleeName);
+        if (index >= 0) {
+          usedCallIndexes.add(index);
+          return allCalls[index];
+        }
+        return call;
+      });
     };
     const appendCalls = (statement, currentTails, currentX, currentY) => {
       let nextTails = [...currentTails];
@@ -506,10 +583,16 @@ export function buildCodeStructureDocument({ structures, repoName }) {
         if (call.ambiguousCandidates?.length) aggregate.ambiguousCalls += 1;
         const targetProcess = call.targetSymbolId ? functionProcess.get(call.targetSymbolId) : null;
         const isResolved = Boolean(targetProcess);
-        const label = `${isResolved ? 'Appeler' : call.kind === 'constructor' ? 'Instancier' : 'Appel externe / non résolu'} : ${call.callee || call.calleeName || 'appel'}`;
+        const targetFunction = call.targetSymbolId ? functionBySymbol.get(call.targetSymbolId) : null;
+        const targetRole = call.targetRoleHint || targetFunction?.classRole || null;
+        const roleLabel = targetRole === 'service' ? 'service métier' : targetRole === 'repository' ? 'accès aux données'
+          : targetRole === 'controller' ? 'contrôleur' : targetRole === 'class' ? 'composant' : '';
+        const verb = isResolved ? (call.kind === 'constructor' ? 'Instancier' : roleLabel ? 'Appeler le ' + roleLabel : 'Appeler')
+          : call.kind === 'constructor' ? 'Instancier' : 'Appel externe / non résolu';
+        const label = verb + ' : ' + (call.targetClass || call.callee || call.calleeName || 'appel');
         const callId = addNode({ type: isResolved ? 'callActivity' : 'task', ...(isResolved ? { calledElement: targetProcess } : {}),
           name: label,
-          documentation: `Source : ${fn.sourcePath}:${call.line || statement.line}.\nRésolution : ${call.resolution || 'non résolue'}.\n${call.awaited ? 'Résultat attendu (await).\n' : ''}${call.receiver ? `Receveur : ${call.receiver}.\n` : ''}${call.targetFunction ? `Cible : ${call.targetPath} :: ${call.targetFunction}.` : 'La cible n’est pas reliée à un symbole unique.'}`,
+          documentation: `Source : ${fn.sourcePath}:${call.line || statement.line}.\nRésolution : ${call.resolution || 'non résolue'}.\n${call.awaited ? 'Résultat attendu (await).\n' : ''}${call.receiver ? `Receveur : ${call.receiver}.\n` : ''}${targetRole ? `Rôle cible : ${targetRole}.\n` : ''}${call.targetFunction ? `Cible : ${call.targetPath} :: ${call.targetFunction}.` : 'La cible n’est pas reliée à un symbole unique.'}`,
           x: nextX, y: currentY });
         connect(nextTails, callId); nextTails = [callId]; nextX += 175;
       }
@@ -704,6 +787,53 @@ export function buildCodeStructureDocument({ structures, repoName }) {
     processes.push(makeProcess({ id, name: `${fn.qualifiedName || fn.name} — ${fn.sourcePath}`, nodes, flows }));
   }
 
+  // Build navigable business-process proposals from explicit HTTP route metadata.
+  const routeRoots = [];
+  const routeKeys = new Set();
+  for (const fn of allFunctions) {
+    const hints = inferredRouteHints(fn, classInfoFor(fn));
+    for (const route of hints) {
+      const key = fn.symbolId + '::' + route.method + '::' + route.path;
+      if (routeKeys.has(key)) continue;
+      routeKeys.add(key);
+      routeRoots.push({ fn, route });
+    }
+  }
+  const entryRoots = [];
+  const routedFunctions = new Set(routeRoots.map((item) => item.fn.symbolId));
+  for (const fn of allFunctions) {
+    if (routedFunctions.has(fn.symbolId)) continue;
+    const entryLike = /^(main|run|start|execute|handle|processRequest|dispatch)$/i.test(fn.name || '')
+      || (fn.classRole === 'controller' && fn.visibility !== 'private' && fn.visibility !== 'protected');
+    if (entryLike) entryRoots.push(fn);
+  }
+  const businessRootSpecs = [
+    ...routeRoots.map(({ fn, route }) => ({ fn, label: route.method + ' ' + route.path, kind: 'http-route', documentation: 'Point d’entrée HTTP inféré depuis les annotations/décorateurs statiques.' })),
+    ...entryRoots.map((fn) => ({ fn, label: businessRootLabel(fn), kind: 'application-entry', documentation: 'Point d’entrée applicatif probable, inféré depuis le nom/la visibilité du symbole.' }))
+  ];
+  businessRootSpecs.forEach((root, index) => {
+    const id = 'Process_BusinessFlow_' + stableSuffix(root.fn.symbolId + '::' + root.label);
+    const startId = id + '_Start';
+    const callId = id + '_Handler';
+    const endId = id + '_End';
+    const rootClass = classInfoFor(root.fn);
+    const handlerName = root.fn.qualifiedName || root.fn.name;
+    const nodes = [
+      { id: startId, type: 'startEvent', name: root.kind === 'http-route' ? 'Recevoir ' + root.label : 'Démarrer ' + root.label, x: 80, y: 180 },
+      { id: callId, type: 'callActivity', name: 'Exécuter le traitement : ' + businessRootLabel(root.fn), calledElement: root.fn.processId,
+        documentation: root.documentation + '\nHandler : ' + handlerName + '\nSource : ' + root.fn.sourcePath + ':' + root.fn.line
+          + '\nRôle de classe : ' + (rootClass?.roleHint || root.fn.classRole || 'inconnu')
+          + '\nLe détail des appels de service et d’accès aux données est consultable dans le processus appelé.',
+        x: 300, y: 160 },
+      { id: endId, type: 'endEvent', name: 'Fin du traitement', x: 560, y: 180 }
+    ];
+    const flows = [
+      { id: id + '_Flow_1', source: startId, target: callId },
+      { id: id + '_Flow_2', source: callId, target: endId }
+    ];
+    businessProcesses.push(makeProcess({ id, name: 'Proposition de processus métier — ' + root.label, nodes, flows }));
+  });
+
   // Files without a usable AST still receive an explicit inventory process.
   // This prevents a source-only repository from appearing completely empty when
   // the compiler is missing or a translation unit depends on unavailable headers.
@@ -730,31 +860,63 @@ export function buildCodeStructureDocument({ structures, repoName }) {
     processes.push(makeProcess({ id, name: `Inventaire source — ${structure.sourcePath}`, nodes, flows }));
   }
 
-  // Repository overview: module grouping and statically resolved function links.
+  // Static module map: imports are shown as BPMN Associations, never as executable sequence flows.
   const overviewId = `Process_Codebase_${stableSuffix(repoName || 'repository')}`;
-  const overviewNodes = [{ id: `${overviewId}_Start`, type: 'startEvent', name: 'Début de la cartographie', x: 70, y: 180 }];
-  const overviewFlows = [];
-  let overviewPrevious = overviewNodes[0].id;
-  let overviewIndex = 0;
-  for (const [file, fns] of byFile) {
-    const moduleId = `${overviewId}_Module_${++overviewIndex}`;
-    overviewNodes.push({ id: moduleId, type: 'task', name: `Module : ${path.basename(file)}`,
-      documentation: `Fichier : ${file}\nParser : ${structures.find((item) => item.sourcePath === file)?.parser || 'inconnu'}\nImports : ${(structures.find((item) => item.sourcePath === file)?.imports || []).map((item) => item.specifier).join(', ') || 'aucun'}\nClasses : ${(structures.find((item) => item.sourcePath === file)?.classNames || []).map((item) => `${item.name} [${item.roleHint || 'class'}]`).join(', ') || 'aucune'}`,
-      x: 220 + overviewIndex * 220, y: 150 + (overviewIndex % 3) * 100 });
-    overviewFlows.push({ id: `${overviewId}_Flow_${++overviewIndex}`, source: overviewPrevious, target: moduleId });
-    overviewPrevious = moduleId;
-    for (const fn of fns) {
-      const callId = `${overviewId}_Call_${++overviewIndex}`;
-      overviewNodes.push({ id: callId, type: 'callActivity', name: fn.qualifiedName || fn.name, calledElement: fn.processId,
-        documentation: `${file}:${fn.line}-${fn.endLine || fn.line}`, x: 220 + (overviewIndex + 1) * 220, y: 250 + (overviewIndex % 3) * 100 });
-      overviewFlows.push({ id: `${overviewId}_Flow_${++overviewIndex}`, source: moduleId, target: callId });
+  const overviewNodes = [
+    { id: overviewId + '_Start', type: 'startEvent', name: 'Début de l’analyse statique', x: 70, y: 180 },
+    { id: overviewId + '_Scan', type: 'task', name: 'Inventorier modules, classes et points d’entrée', x: 230, y: 160 },
+    { id: overviewId + '_End', type: 'endEvent', name: 'Fin de l’inventaire', x: 500, y: 180 }
+  ];
+  const overviewFlows = [
+    { id: overviewId + '_Flow_Start', source: overviewNodes[0].id, target: overviewNodes[1].id },
+    { id: overviewId + '_Flow_End', source: overviewNodes[1].id, target: overviewNodes[2].id }
+  ];
+  const overviewAssociations = [];
+  const moduleNodeByPath = new Map();
+  const functionNodeBySymbol = new Map();
+  let moduleIndex = 0;
+  let associationIndex = 0;
+  const dependencyDescriptions = new Map();
+  for (const structure of usableStructures) {
+    for (const dependency of structure.moduleDependencies || []) {
+      if (!dependencyDescriptions.has(structure.sourcePath)) dependencyDescriptions.set(structure.sourcePath, []);
+      dependencyDescriptions.get(structure.sourcePath).push(dependency.targetPath + ' (' + dependency.specifier + ')');
     }
   }
-  const overviewEnd = `${overviewId}_End`;
-  overviewNodes.push({ id: overviewEnd, type: 'endEvent', name: 'Fin de la cartographie', x: 220 + (overviewIndex + 1) * 220, y: 180 });
-  overviewFlows.push({ id: `${overviewId}_Flow_${++overviewIndex}`, source: overviewPrevious, target: overviewEnd });
-  const overview = makeProcess({ id: overviewId, name: 'Cartographie AST des modules et fonctions', nodes: overviewNodes, flows: overviewFlows });
-
+  for (const [file, fns] of byFile) {
+    moduleIndex += 1;
+    const structure = structureForPath.get(file);
+    const moduleId = overviewId + '_Module_' + moduleIndex;
+    moduleNodeByPath.set(file, moduleId);
+    const imported = (dependencyDescriptions.get(file) || []).join(', ') || 'aucune dépendance interne résolue';
+    const classes = (structure?.classNames || []).map((item) => item.name + ' [' + (item.roleHint || 'class') + ']').join(', ') || 'aucune';
+    overviewNodes.push({ id: moduleId, type: 'task', name: 'Module : ' + path.basename(file),
+      documentation: 'Fichier : ' + file + '\nLangage : ' + (structure?.language || 'inconnu') + '\nParseur : ' + (structure?.parser || 'inconnu')
+        + '\nDépend de : ' + imported + '\nClasses : ' + classes + '\nFonctions : ' + fns.length,
+      x: 90 + ((moduleIndex - 1) % 4) * 360, y: 340 + Math.floor((moduleIndex - 1) / 4) * 240, width: 230, height: 100 });
+    overviewAssociations.push({ id: overviewId + '_Association_' + (++associationIndex), source: overviewNodes[1].id, target: moduleId });
+    fns.forEach((fn, functionIndex) => {
+      const callId = overviewId + '_Function_' + moduleIndex + '_' + (functionIndex + 1);
+      const shortName = fn.qualifiedName || fn.name;
+      overviewNodes.push({ id: callId, type: 'callActivity', name: shortName, calledElement: fn.processId,
+        documentation: file + ':' + fn.line + '-' + (fn.endLine || fn.line) + '\nRôle : ' + (fn.classRole || 'module'),
+        x: 350 + ((moduleIndex - 1) % 4) * 360, y: 340 + Math.floor((moduleIndex - 1) / 4) * 240 + 110 + functionIndex * 88,
+        width: 220, height: 64 });
+      functionNodeBySymbol.set(fn.symbolId, callId);
+      overviewAssociations.push({ id: overviewId + '_Association_' + (++associationIndex), source: moduleId, target: callId });
+    });
+  }
+  // An association is deliberately non-directional: it documents source coupling, not runtime order.
+  for (const structure of usableStructures) {
+    for (const dependency of structure.moduleDependencies || []) {
+      const sourceNode = moduleNodeByPath.get(dependency.sourcePath);
+      const targetNode = moduleNodeByPath.get(dependency.targetPath);
+      if (!sourceNode || !targetNode || sourceNode === targetNode) continue;
+      overviewAssociations.push({ id: overviewId + '_Association_' + (++associationIndex), source: sourceNode, target: targetNode });
+    }
+  }
+  const overview = makeProcess({ id: overviewId, name: 'Cartographie des modules, dépendances et fonctions',
+    nodes: overviewNodes, flows: overviewFlows, associations: overviewAssociations });
   const parserNames = [...new Set((structures || []).map((item) => item.parser).filter(Boolean))];
   const diagnostics = (structures || []).flatMap((item) => item.diagnostics || []);
   const unresolved = Math.max(0, aggregate.calls - aggregate.resolvedCalls);
@@ -764,19 +926,23 @@ export function buildCodeStructureDocument({ structures, repoName }) {
       ? 'Les processus de fonctions sont construits depuis les nœuds AST analysés, sans exécuter le programme. L’AST décrit la syntaxe ; il ne suffit pas à prouver les règles métier réelles ni les chemins d’exécution dynamiques.'
       : 'Aucune définition de fonction avec corps n’a pu être extraite. Les processus présents sont uniquement un inventaire des fichiers source ; ils ne représentent pas leur logique métier.',
     ...(sourceOnlyFiles ? [`${sourceOnlyFiles} fichier(s) source sont représentés par un inventaire, pas par un processus de fonction : parseur indisponible, en-têtes manquants ou absence de définition avec corps.`] : []),
-    'La résolution inter-fichiers est statique : imports relatifs, symboles exportés et appels locaux sont reliés lorsqu’une cible unique est démontrée. Injection de dépendances, réflexion, dispatch dynamique, surcharge polymorphe et appels construits à l’exécution peuvent rester non résolus.',
+    'La résolution inter-fichiers combine les symboles TypeScript/javac/Roslyn avec les types explicites de receveurs Python/C++ et les imports/includes/using du dépôt. Les liens ne sont créés que lorsqu’une cible statique unique est démontrée ; injection dynamique, réflexion et dispatch polymorphe peuvent rester ambigus.',
+    'Les dépendances entre modules sont représentées par des associations BPMN non directionnelles et distinctes des flux de séquence. Les propositions métier sont dérivées des routes/points d’entrée détectés et doivent être validées par un référent métier.',
     'Les boucles, branches switch/match et exceptions sont traduites en graphes BPMN explicites. Les fall-through, finally, effets de bord, retours multiples et exceptions implicites doivent être validés avec les développeurs.',
     ...(unresolved ? [`${unresolved} appel(s) restent sans cible statique unique ; ils sont conservés comme tâches externes/non résolues.`] : []),
     ...(diagnostics.length ? [`${diagnostics.length} diagnostic(s) de syntaxe/parser ont été remontés ; les fichiers concernés nécessitent une correction ou une vérification.`] : [])
   ];
-  const allProcesses = [overview, ...processes];
+  const allProcesses = [overview, ...businessProcesses, ...processes];
   const xml = buildDefinitions(allProcesses, `https://github.com/${repoName}`);
   return {
     path: '.bpmn-navigator/code-structure.bpmn', sourcePath: [...byFile.keys()].join(', '), kind: 'generated-code-structure',
     label: 'Processus générés depuis l’AST du code', xml, warnings,
     processIds: allProcesses.map((process) => process.id),
     stats: { files: byFile.size, functions: allFunctions.length, sourceOnlyFiles, calls: aggregate.calls, resolvedCalls: aggregate.resolvedCalls,
-      unresolvedCalls: unresolved, ambiguousCalls: aggregate.ambiguousCalls, conditions: aggregate.conditions, loops: aggregate.loops,
+      unresolvedCalls: unresolved, ambiguousCalls: aggregate.ambiguousCalls,
+      moduleDependencies: usableStructures.reduce((total, item) => total + (item.moduleDependencies || []).length, 0),
+      businessProcesses: businessProcesses.length, entryPoints: businessRootSpecs.length,
+      conditions: aggregate.conditions, loops: aggregate.loops,
       switches: aggregate.switches, tryCatch: aggregate.tryCatch, returns: aggregate.returns, throws: aggregate.throws,
       parsers: parserNames, parserDiagnostics: diagnostics.length }
   };
