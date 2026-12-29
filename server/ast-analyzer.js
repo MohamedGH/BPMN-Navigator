@@ -789,7 +789,12 @@ export function resolveAstCallTargets(structures, projectOptions = {}) {
               const shortName = qualified.split(/[.:/\\]+/).filter(Boolean).at(-1);
               return typeNames.includes(qualified) || typeNames.includes(shortName);
             });
-            const restricted = receiverCandidates.filter((candidate) => candidate.sourcePath === structure.sourcePath || importedPaths.has(candidate.sourcePath));
+            const importedTypeNames = new Set(allClasses
+              .filter((item) => importedPaths.has(item.sourcePath))
+              .flatMap((item) => [item.name, item.qualifiedName, String(item.qualifiedName || item.name).split(/[.:/\\]+/).filter(Boolean).at(-1)]));
+            const typeIsImported = typeNames.some((name) => importedTypeNames.has(name));
+            const restricted = receiverCandidates.filter((candidate) => candidate.sourcePath === structure.sourcePath
+              || importedPaths.has(candidate.sourcePath) || typeIsImported);
             candidates = restricted.length ? restricted : receiverCandidates.length === 1 ? receiverCandidates : [];
             if (candidates.length > 1 && Array.isArray(call.arguments)) {
               const arityMatches = candidates.filter((candidate) => !candidate.parameters || candidate.parameters.length === call.arguments.length);
