@@ -334,12 +334,47 @@ def transform_member_definitions(source):
     return "".join(transformed), mapping, insertions
 
 
-def parse_with_clang(source, source_path, clang):
+def local_header_context(source_path, imports, source_by_path, max_depth=4):
+    """Resolve repository-local includes to declaration context for Clang; never execute files."""
+    visited = set()
+
+    def resolve(current_path, specifier):
+        normalized = specifier.replace("\\", "/")
+        candidates = [
+            os.path.normpath(os.path.join(os.path.dirname(current_path), normalized)).replace("\\", "/"),
+            os.path.normpath(normalized).replace("\\", "/"),
+        ]
+        for candidate in candidates:
+            if candidate in source_by_path:
+                return candidate
+        return None
+
+    def collect(current_path, include_list, depth):
+        chunks = []
+        if depth <= 0:
+            return chunks
+        for item in include_list:
+            target = resolve(current_path, item.get("specifier", ""))
+            if not target or target in visited:
+                continue
+            visited.add(target)
+            nested_source = source_by_path[target]
+            no_nested_includes, nested_imports = blank_include_lines(nested_source)
+            chunks.extend(collect(target, nested_imports, depth - 1))
+            chunks.append(no_nested_includes)
+        return chunks
+
+    return "\n".join(collect(source_path, imports, max_depth))
+
+
+def parse_with_clang(source, source_path, clang, source_by_path=None):
+    source_by_path = source_by_path or {}
     no_includes, imports = blank_include_lines(source)
+    header_context = local_header_context(source_path, imports, source_by_path)
     transformed_source, method_mapping, insertions = transform_member_definitions(no_includes)
-    full_source = PRELUDE + "\n" + transformed_source
-    prefix_lines = PRELUDE.count("\n") + 1
-    prefix_length = len(PRELUDE) + 1
+    full_source = PRELUDE + "\n" + header_context + "\n" + transformed_source
+    prefix_lines = PRELUDE.count("\n") + 1 + header_context.count("\n") + 1
+    prefix_length = len(PRELUDE) + 1 + len(header_context) + 1
     command = [clang, "-std=c++17", "-fsyntax-only", "-ferror-limit=0", "-Wno-everything", "-nostdinc", "-x", "c++", "-Xclang", "-ast-dump=json", "-"]
     try:
         process = subprocess.run(command, input=full_source, text=True, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
@@ -440,8 +475,13 @@ def parse_with_clang(source, source_path, clang):
 def main():
     payload = json.load(sys.stdin)
     clang = os.environ.get("CLANG_CPP") or shutil.which("clang++") or shutil.which("clang") or "clang++"
-    results = [parse_with_clang(str(item.get("source", "")), str(item.get("sourcePath", "unknown.cpp")), clang)
-               for item in payload.get("files", [])]
+    files = payload.get("files", [])
+    source_by_path = {
+        str(item.get("sourcePath", "unknown.cpp")).replace("\\", "/"): str(item.get("source", ""))
+        for item in files
+    }
+    results = [parse_with_clang(str(item.get("source", "")), str(item.get("sourcePath", "unknown.cpp")), clang, source_by_path)
+               for item in files]
     json.dump({"results": results}, sys.stdout, ensure_ascii=False)
 
 
