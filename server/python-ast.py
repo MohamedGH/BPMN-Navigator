@@ -83,7 +83,8 @@ def calls_in(node):
     awaited_values = {id(item.value) for item in descendants if isinstance(item, ast.Await)}
     for child in descendants:
         if isinstance(child, ast.Call):
-            name, receiver = callee_name(child.func)
+            name, _ = callee_name(child.func)
+            receiver = source(child.func.value) if isinstance(child.func, ast.Attribute) else None
             calls.append({
                 "callee": source(child.func), "calleeName": name,
                 "receiver": receiver, "line": getattr(child, "lineno", 1),
@@ -92,6 +93,91 @@ def calls_in(node):
             })
     return calls
 
+
+
+
+def inferred_type_name(expression):
+    if isinstance(expression, ast.Call):
+        expression = expression.func
+    if isinstance(expression, ast.Name):
+        return expression.id
+    if isinstance(expression, ast.Attribute):
+        return expression.attr
+    return None
+
+
+def infer_receiver_types(function_node):
+    """Infer only explicit Python annotations and obvious local constructor assignments."""
+    receiver_types = {}
+    arguments = (function_node.args.posonlyargs + function_node.args.args + function_node.args.kwonlyargs)
+    for argument in arguments:
+        if argument.annotation:
+            receiver_types[argument.arg] = source(argument.annotation)
+    for statement in walk_without_nested_functions(function_node):
+        if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+            receiver_types[statement.target.id] = source(statement.annotation)
+        elif isinstance(statement, ast.Assign):
+            inferred = inferred_type_name(statement.value)
+            if inferred:
+                for target in statement.targets:
+                    if isinstance(target, ast.Name):
+                        receiver_types[target.id] = inferred
+        elif isinstance(statement, ast.NamedExpr) and isinstance(statement.target, ast.Name):
+            inferred = inferred_type_name(statement.value)
+            if inferred:
+                receiver_types[statement.target.id] = inferred
+    return receiver_types
+
+
+def enrich_statement_calls(statements, receiver_types, class_name, class_properties):
+    """Attach type evidence to calls while preserving the original AST call records."""
+    call_fields = ("calls", "conditionCalls", "testCalls", "initCalls", "updateCalls")
+    for statement in statements or []:
+        for field in call_fields:
+            for call in statement.get(field, []) or []:
+                receiver = call.get("receiver")
+                receiver_type = None
+                if receiver == "self":
+                    receiver_type = class_name
+                elif isinstance(receiver, str) and receiver.startswith("self."):
+                    receiver_type = class_properties.get(class_name, {}).get(receiver.split(".", 1)[1])
+                elif receiver:
+                    receiver_type = receiver_types.get(receiver)
+                if receiver_type:
+                    call["receiverType"] = receiver_type
+        for field in ("body", "consequent", "alternate", "finalizer"):
+            enrich_statement_calls(statement.get(field, []), receiver_types, class_name, class_properties)
+        for handler in statement.get("handlers", []) or []:
+            enrich_statement_calls(handler.get("body", []), receiver_types, class_name, class_properties)
+        for case in statement.get("cases", []) or []:
+            enrich_statement_calls(case.get("body", []), receiver_types, class_name, class_properties)
+            for call in case.get("testCalls", []) or []:
+                receiver = call.get("receiver")
+                receiver_type = class_name if receiver == "self" else receiver_types.get(receiver) if receiver else None
+                if receiver_type:
+                    call["receiverType"] = receiver_type
+
+
+def extract_class_property_types(tree):
+    result = {}
+    for class_node in (item for item in ast.walk(tree) if isinstance(item, ast.ClassDef)):
+        properties = {}
+        for member in class_node.body:
+            if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) or member.name != "__init__":
+                continue
+            for statement in walk_without_nested_functions(member):
+                if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Attribute):
+                    if isinstance(statement.target.value, ast.Name) and statement.target.value.id == "self":
+                        properties[statement.target.attr] = source(statement.annotation)
+                elif isinstance(statement, ast.Assign):
+                    inferred = inferred_type_name(statement.value)
+                    if not inferred:
+                        continue
+                    for target in statement.targets:
+                        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+                            properties[target.attr] = inferred
+        result[class_node.name] = properties
+    return result
 
 def normalize_statements(statements):
     output = []
@@ -167,6 +253,7 @@ def analyze(source_text, source_path):
             imports.append({"specifier": spec, "line": node.lineno,
                             "bindings": [{"imported": alias.name, "local": alias.asname or alias.name, "kind": "named"} for alias in node.names]})
 
+    class_property_types = extract_class_property_types(tree)
     classes = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
@@ -194,6 +281,11 @@ def analyze(source_text, source_path):
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             qualified = f"{class_name}.{node.name}" if class_name else (f"{parent_name}.{node.name}" if parent_name else node.name)
+            receiver_types = infer_receiver_types(node)
+            body_statements = normalize_statements(node.body)
+            fn_calls = [call for statement in node.body for call in calls_in(statement)]
+            enrich_statement_calls(body_statements, receiver_types, class_name, class_property_types)
+            enrich_statement_calls([{"calls": fn_calls}], receiver_types, class_name, class_property_types)
             fn = {
                 "name": node.name, "qualifiedName": qualified, "sourcePath": source_path,
                 **location(node), "kind": "async-function" if isinstance(node, ast.AsyncFunctionDef) else ("method" if class_name else "function"),
@@ -209,8 +301,9 @@ def analyze(source_text, source_path):
                                       "defaultValue": None} for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
                                   + ([{"name": node.args.vararg.arg, "type": source(node.args.vararg.annotation) if node.args.vararg.annotation else None, "rest": True}] if node.args.vararg else [])
                                   + ([{"name": node.args.kwarg.arg, "type": source(node.args.kwarg.annotation) if node.args.kwarg.annotation else None, "rest": True}] if node.args.kwarg else []),
-                "calls": [call for statement in node.body for call in calls_in(statement)],
-                "bodyStatements": normalize_statements(node.body),
+                "calls": fn_calls,
+                "receiverTypes": receiver_types,
+                "bodyStatements": body_statements,
                 "awaits": sum(isinstance(item, ast.Await) for statement in node.body for item in walk_without_nested_functions(statement)),
                 "throws": sum(isinstance(item, ast.Raise) for statement in node.body for item in walk_without_nested_functions(statement)),
                 "className": class_name,
