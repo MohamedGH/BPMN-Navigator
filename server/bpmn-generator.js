@@ -472,7 +472,7 @@ function inferredRouteHints(fn, classInfo) {
   const methodHints = [];
   for (const decorator of decoratorList) {
     const expression = typeof decorator === 'string' ? decorator : decorator?.expression || decorator?.name || '';
-    const match = String(expression).match(/(?:@|\[)\s*(GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|RequestMapping|Route|Get|Post|Put|Patch|Delete)\s*(?:\(([^)]*)\))?/i);
+    const match = String(expression).match(/(?:@|\[)?\s*(GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping|HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|RequestMapping|Route|Get|Post|Put|Patch|Delete)\s*(?:\(([^)]*)\))?/i);
     if (!match) continue;
     const name = match[1].toLowerCase();
     const args = match[2] || '';
